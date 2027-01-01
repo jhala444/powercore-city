@@ -1,0 +1,98 @@
+name: 2 - Render film
+
+on:
+  workflow_dispatch:
+    inputs:
+      resolution:
+        description: Film size
+        type: choice
+        options: ['1920x1080', '1280x720']
+        default: '1920x1080'
+      samples:
+        description: Cycles samples (use the value you approved in the preview)
+        default: '64'
+      chunk:
+        description: Frames per job (lower it if a job hits the 6 hour limit)
+        default: '12'
+      music_url:
+        description: Direct link to the MP3 (optional, or set a MUSIC_URL secret)
+        required: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: p
+        env:
+          CHUNK: ${{ inputs.chunk }}
+        run: python3 tools/plan.py "$CHUNK" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup
+      - run: python src/render.py --calibrate out/calib.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: calib
+          path: out/calib.json
+          retention-days: 7
+          overwrite: true
+
+  render:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        frames: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: calib
+          path: out
+      - name: Render frames ${{ matrix.frames }}
+        env:
+          FRAMES: ${{ matrix.frames }}
+          RES: ${{ inputs.resolution }}
+          SAMPLES: ${{ inputs.samples }}
+        run: python src/render.py --frames "$FRAMES" --out frames --res "$RES" --samples "$SAMPLES" --calib out/calib.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: frames-${{ matrix.frames }}
+          path: frames/*.jpg
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ignore
+
+  encode:
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: frames
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Fetch music
+        env:
+          MUSIC_URL: ${{ inputs.music_url || secrets.MUSIC_URL }}
+        run: |
+          mkdir -p music
+          if [ -n "$MUSIC_URL" ]; then
+            curl -fL --retry 3 -A "Mozilla/5.0" -o music/track.mp3 "$MUSIC_URL" || echo "::warning::Music download failed, the film will be silent"
+          fi
+      - run: python3 tools/encode.py --frames frames --out out/powercore.mp4 --music music/track.mp3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: powercore-film
+          path: out/*.mp4
+          retention-days: 30
+          overwrite: true
+          
