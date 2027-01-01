@@ -1,0 +1,5 @@
+out/
+frames/
+music/
+__pycache__/
+*.pyc
